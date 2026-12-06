@@ -6,6 +6,7 @@ Weport 的终端界面。装完之后在终端里敲 `weport`，就能用 CLI �
 ```
 weport                        # 打开完整 TUI
 weport sessions.list limit=20 # 单条命令，输出 JSON
+weport messages.export session=wxid_example output=/tmp/weport-export from=2026-01-01
 weport --help
 ```
 
@@ -50,7 +51,7 @@ weport (包)  ──spawn──▶  Weport.exe --cli  ──▶  electron/servic
 
 | 分组 | 命令 |
 | --- | --- |
-| 会话 | `sessions.list` `messages.list` `contacts.info` `groups.members` |
+| 会话 | `sessions.list` `messages.list` `messages.export` `contacts.info` `groups.members` |
 | 内容 | `sns.timeline` `analytics.overview` `analytics.rankings` `analytics.group` |
 | 连接器 | `connectors.list` `connectors.targets` `connectors.addTask` `connectors.connect` |
 | AI | `ai.status` `ai.chats` `ai.ask` `ai.setup` `ai.probe` |
@@ -59,6 +60,19 @@ weport (包)  ──spawn──▶  Weport.exe --cli  ──▶  electron/servic
 
 写入类命令（`config.set` / `connectors.addTask` / `ai.ask`）在 TUI 里会先确认，
 在命令行里则以 `weport <命令> …` 直接执行。
+
+### 导出消息 JSON
+
+```sh
+weport messages.export \
+  session=wxid_example \
+  output="$HOME/Downloads/weport" \
+  from="2026-01-01" to="2026-01-31"
+```
+
+实际文件写入 `<output>/JSON/`。日期只写年月日时，`from` 从当天 00:00:00 开始，
+`to` 到当天 23:59:59 结束；群聊可追加 `sender=wxid_xxx` 只导出某个成员的消息。
+导出默认不复制媒体文件，只生成结构化 JSON。
 
 ## 按键
 

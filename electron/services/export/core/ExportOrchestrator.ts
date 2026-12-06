@@ -598,7 +598,9 @@ export class ExportOrchestrator {
               // 续跑：账本说这个单元完成过，且**磁盘上仍然是同一份内容**（bytes + sha256）才跳过。
               // 位置检查放在这里（preferredOutputPath 之前）：一旦命中就完全不碰新路径，
               // 避免两次运行因为文件名带时间戳而把同一份产物写到两个不同位置。
-              if (sourceWatermark && ledgerRecord?.sourceFingerprint === sourceWatermark && ledgerRecord?.outputPath && !claimedOutputPaths.has(ledgerRecord.outputPath)) {
+              // `overwrite` is an explicit user request: a previously verified ledger
+              // unit must not silently turn a full overwrite into a no-op skip.
+              if (sourceWatermark && conflictStrategy !== 'overwrite' && ledgerRecord?.sourceFingerprint === sourceWatermark && ledgerRecord?.outputPath && !claimedOutputPaths.has(ledgerRecord.outputPath)) {
                 const verification = await verifyArtifact(ledgerRecord.outputPath, {
                   bytes: ledgerRecord.bytes,
                   sha256: ledgerRecord.sha256,

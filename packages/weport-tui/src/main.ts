@@ -53,6 +53,8 @@ function printHelp(): void {
 示例
   weport sessions.list limit=20
   weport messages.list session=12345678@chatroom limit=50 type=group
+  weport messages.export session=wxid_example output=/tmp/weport-export from=2026-01-01 to=2026-01-31
+  weport messages.export session=12345678@chatroom output=D:\\exports sender=wxid_member
   weport analytics.rankings limit=10
   weport connectors.addTask content="明天交周报" dueText="tomorrow 9am" priority=urgent
   weport ai.ask text="总结一下这周的群聊"
@@ -74,6 +76,7 @@ function printHelp(): void {
 const ALIASES: Record<string, string> = {
   sessions: 'sessions.list',
   messages: 'messages.list',
+  export: 'messages.export',
   moments: 'sns.timeline',
   sns: 'sns.timeline',
   analytics: 'analytics.overview',

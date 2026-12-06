@@ -18,6 +18,7 @@ import { connectorsService } from './connectors/connectorsService'
 import { weportAiService } from './weportAiService'
 import { weCloneService } from './weCloneService'
 import { ConfigService } from './config'
+import { parseCompactDateTimeDigitsToSeconds } from './export/utils/timestamp'
 
 const APP_VERSION = (() => {
   try { return String(app.getVersion() || '1.0.0') } catch { return '1.0.0' }
@@ -48,6 +49,15 @@ function asInt(value: unknown, fallback: number, min: number, max: number): numb
   return Math.max(min, Math.min(max, n))
 }
 
+function asBoolean(value: unknown, fallback = false): boolean {
+  if (value === undefined || value === null || value === '') return fallback
+  if (value === true) return true
+  const text = String(value).trim().toLowerCase()
+  if (['1', 'true', 'yes', 'on'].includes(text)) return true
+  if (['0', 'false', 'no', 'off'].includes(text)) return false
+  return fallback
+}
+
 function sessionTypeOf(username: unknown): 'group' | 'official' | 'private' {
   const id = String(username)
   return id.endsWith('@chatroom') ? 'group' : id.startsWith('gh_') ? 'official' : 'private'
@@ -65,6 +75,37 @@ function rawTextOf(message: { rawContent?: string; localType?: number }): string
   if (!raw) return ''
   if (raw.startsWith('<') && raw.length > 200) return `[${message.localType ?? '?'}]`
   return raw
+}
+
+/**
+ * CLI date input stays text-based because terminal users should not need to build
+ * Unix timestamps. `YYYY-MM-DD` means local midnight; an untimeed `to` therefore
+ * includes that whole day, while complete local date-times and epoch values are
+ * passed through with their natural precision.
+ */
+function parseCliDate(value: unknown, mode: 'start' | 'end'): number {
+  const text = String(value || '').trim()
+  if (!text) return 0
+  const digits = text.replace(/\D/g, '')
+  if (/^\d+$/.test(text) && digits.length >= 14) {
+    const seconds = parseCompactDateTimeDigitsToSeconds(digits)
+    if (seconds > 0) return seconds
+  }
+  if (/^\d+$/.test(text)) {
+    const epoch = Number(text)
+    if (Number.isFinite(epoch) && epoch > 0) return Math.floor(epoch / (epoch > 1e10 ? 1000 : 1))
+  }
+  const dateOnly = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/.exec(text)
+  if (dateOnly) {
+    const [, year, month, day] = dateOnly
+    if (mode === 'end') {
+      return Math.floor(new Date(Number(year), Number(month) - 1, Number(day), 23, 59, 59).getTime() / 1000)
+    }
+    return Math.floor(new Date(Number(year), Number(month) - 1, Number(day)).getTime() / 1000)
+  }
+  const parsed = new Date(text)
+  const seconds = Number.isNaN(parsed.getTime()) ? 0 : Math.floor(parsed.getTime() / 1000)
+  return seconds > 0 ? seconds : 0
 }
 
 export function registerCliCommands(): void {
@@ -171,6 +212,106 @@ export function registerCliCommands(): void {
       },
     },
     {
+      name: 'messages.export',
+      summary: 'Export one chat as detailed JSON, optionally filtered by time or sender.',
+      mutating: false,
+      args: [
+        { name: 'session', type: 'string', required: true, description: '会话 wxid，例如 wxid_xxx 或 xxx@chatroom' },
+        { name: 'output', type: 'string', required: true, description: '导出根目录；实际文件在其 JSON 子目录下' },
+        { name: 'from', type: 'string', description: '开始时间：YYYY-MM-DD、YYYY-MM-DD HH:mm:ss 或秒级时间戳' },
+        { name: 'to', type: 'string', description: '结束时间；日期不含时间时包含当天 23:59:59' },
+        { name: 'sender', type: 'string', description: '群聊发送人 wxid；不填导出全部成员' },
+        { name: 'strategy', type: 'string', description: 'incremental | overwrite | rename，默认 incremental' },
+        { name: 'media', type: 'boolean', description: '导出图片、语音、视频、表情和文件' },
+        { name: 'images', type: 'boolean', description: '导出聊天图片' },
+        { name: 'voices', type: 'boolean', description: '导出语音' },
+        { name: 'videos', type: 'boolean', description: '导出视频' },
+        { name: 'emojis', type: 'boolean', description: '导出表情' },
+        { name: 'files', type: 'boolean', description: '导出文件' },
+        { name: 'avatars', type: 'boolean', description: '导出头像' },
+      ],
+      run: async (args) => {
+        const sessionId = String(args.session || '').trim()
+        const output = String(args.output || '').trim()
+        if (!sessionId) return { success: false, error: '缺少 session 参数' }
+        if (!output) return { success: false, error: '缺少 output 参数' }
+
+        const sessionsResult = await chatService.getSessions()
+        if (!sessionsResult.success || !sessionsResult.sessions) {
+          return { success: false, error: sessionsResult.error || '获取会话列表失败' }
+        }
+        const session = (sessionsResult.sessions as Array<{ username?: string; displayName?: string }>)
+          .find((row) => String(row.username || '') === sessionId)
+        if (!session) return { success: false, error: `会话不存在或没有消息记录：${sessionId}` }
+
+        const from = parseCliDate(args.from, 'start')
+        const to = parseCliDate(args.to, 'end')
+        if (String(args.from || '').trim() && !from) return { success: false, error: `无法解析开始时间：${args.from}` }
+        if (String(args.to || '').trim() && !to) return { success: false, error: `无法解析结束时间：${args.to}` }
+        if (from > 0 && to > 0 && from > to) {
+          return { success: false, error: '开始时间晚于结束时间' }
+        }
+
+        const exportMedia = asBoolean(args.media)
+        const exportImages = exportMedia || asBoolean(args.images)
+        const exportVoices = exportMedia || asBoolean(args.voices)
+        const exportVideos = exportMedia || asBoolean(args.videos)
+        const exportEmojis = exportMedia || asBoolean(args.emojis)
+        const exportFiles = exportMedia || asBoolean(args.files)
+        const exportAvatars = exportMedia || asBoolean(args.avatars)
+
+        const sender = String(args.sender || '').trim()
+        const strategy = String(args.strategy || 'incremental').trim().toLowerCase()
+        if (strategy !== 'incremental' && strategy !== 'overwrite' && strategy !== 'rename') {
+          return { success: false, error: `不支持的导出策略：${strategy}` }
+        }
+        // Load lazily: ExportContext pulls image/config services into test and CLI
+        // startup, while most terminal commands never need the export stack.
+        const result = await (await import('./export')).exportService.exportSessions([sessionId], output, {
+          format: 'json',
+          dateRange: from > 0 || to > 0 ? { start: from, end: to } : null,
+          senderUsername: sender || undefined,
+          exportConflictStrategy: strategy,
+          fileNameSuffix: sender || undefined,
+          fileNamingMode: from > 0 || to > 0 ? 'date-range' : 'classic',
+          exportMedia: exportMedia || exportImages || exportVoices || exportVideos || exportEmojis || exportFiles || exportAvatars,
+          exportAvatars,
+          exportImages,
+          exportVoices,
+          exportVideos,
+          exportEmojis,
+          exportFiles,
+        })
+        if (!result.success) return { success: false, error: result.error || '导出失败' }
+        const outputPath = result.sessionOutputPaths?.[sessionId] || ''
+        const skippedEmpty = (result.emptySkippedSessionIds || []).includes(sessionId)
+        if (!outputPath && !skippedEmpty) {
+          return { success: false, error: result.failedSessionErrors?.[sessionId] || '导出完成，但没有生成文件' }
+        }
+        return {
+          success: true,
+          data: {
+            session: sessionId,
+            name: session.displayName || sessionId,
+            output: outputPath,
+            empty: skippedEmpty,
+            dateRange: from > 0 || to > 0 ? { from, to } : null,
+            sender: sender || null,
+            strategy,
+            media: {
+              images: exportImages,
+              voices: exportVoices,
+              videos: exportVideos,
+              emojis: exportEmojis,
+              files: exportFiles,
+              avatars: exportAvatars,
+            },
+          },
+          text: skippedEmpty ? '该时间范围内没有消息' : outputPath,
+        }
+      },
+    },
+    {
       name: 'contacts.info',
       summary: 'Resolve display names and avatars for wxids.',
       mutating: false,
@@ -199,17 +340,132 @@ export function registerCliCommands(): void {
 
     // ------------------------------------------------------------------ 朋友圈 / 分析
     {
+      name: 'sns.authors',
+      summary: 'List WeChat Moments authors with display names.',
+      mutating: false,
+      args: [
+        { name: 'keyword', type: 'string', description: '按 wxid 或显示名过滤' },
+      ],
+      run: async (args) => {
+        const result = await snsService.getSnsUsernames()
+        if (!result.success || !result.usernames) return { success: false, error: result.error || '获取朋友圈联系人失败' }
+        const usernames = (result.usernames || []).map((username) => String(username || '').trim()).filter(Boolean)
+        const enriched = usernames.length > 0
+          ? await chatService.enrichSessionsContactInfo(usernames)
+          : { success: true as const, contacts: {} }
+        if (!enriched.success) return { success: false, error: enriched.error || '获取朋友圈联系人信息失败' }
+        const keyword = String(args.keyword || '').trim().toLowerCase()
+        const rows = usernames.map((username) => {
+          const contact = enriched.contacts?.[username]
+          return {
+            id: username,
+            name: contact?.displayName || username,
+          }
+        }).filter((row) => {
+          if (!keyword) return true
+          return `${row.name} ${row.id}`.toLowerCase().includes(keyword)
+        })
+        return { success: true, data: rows, text: `${rows.length} 个朋友圈联系人` }
+      },
+    },
+    {
       name: 'sns.timeline',
       summary: 'Moments timeline (朋友圈).',
       mutating: false,
       args: [
         { name: 'limit', type: 'number' },
         { name: 'offset', type: 'number' },
+        { name: 'user', type: 'string', description: '朋友圈作者 wxid；逗号分隔可传多个' },
+        { name: 'keyword', type: 'string', description: '按朋友圈内容过滤' },
+        { name: 'from', type: 'string', description: '开始时间：YYYY-MM-DD、YYYY-MM-DD HH:mm:ss 或秒级时间戳' },
+        { name: 'to', type: 'string', description: '结束时间；日期不含时间时包含当天 23:59:59' },
       ],
       run: async (args) => {
-        const result = await snsService.getTimeline(asInt(args.limit, 20, 1, 200), asInt(args.offset, 0, 0, Number.MAX_SAFE_INTEGER))
+        const from = parseCliDate(args.from, 'start')
+        const to = parseCliDate(args.to, 'end')
+        if (String(args.from || '').trim() && !from) return { success: false, error: `无法解析开始时间：${args.from}` }
+        if (String(args.to || '').trim() && !to) return { success: false, error: `无法解析结束时间：${args.to}` }
+        if (from > 0 && to > 0 && from > to) return { success: false, error: '开始时间晚于结束时间' }
+        const usernames = String(args.user || args.usernames || '')
+          .split(',')
+          .map((username) => username.trim())
+          .filter(Boolean)
+        const keyword = String(args.keyword || '').trim()
+        const result = await snsService.getTimeline(
+          asInt(args.limit, 20, 1, 200),
+          asInt(args.offset, 0, 0, Number.MAX_SAFE_INTEGER),
+          usernames.length > 0 ? usernames : undefined,
+          keyword || undefined,
+          from,
+          to
+        )
         if (!result.success) return { success: false, error: result.error }
         return { success: true, data: result.timeline }
+      },
+    },
+    {
+      name: 'sns.export',
+      summary: 'Export Moments as JSON/HTML/Markdown and optionally download media.',
+      mutating: false,
+      args: [
+        { name: 'output', type: 'string', required: true, description: '导出目录' },
+        { name: 'user', type: 'string', description: '朋友圈作者 wxid；逗号分隔可传多个' },
+        { name: 'keyword', type: 'string', description: '按朋友圈内容过滤' },
+        { name: 'from', type: 'string', description: '开始时间：YYYY-MM-DD、YYYY-MM-DD HH:mm:ss 或秒级时间戳' },
+        { name: 'to', type: 'string', description: '结束时间；日期不含时间时包含当天 23:59:59' },
+        { name: 'format', type: 'string', description: 'json | html | markdown | arkmejson，默认 json' },
+        { name: 'images', type: 'boolean', description: '导出朋友圈图片' },
+        { name: 'videos', type: 'boolean', description: '导出朋友圈视频' },
+        { name: 'livePhotos', type: 'boolean', description: '导出 Live Photo 视频' },
+      ],
+      run: async (args) => {
+        const output = String(args.output || '').trim()
+        if (!output) return { success: false, error: '缺少 output 参数' }
+        const formatText = String(args.format || 'json').trim().toLowerCase()
+        const format = formatText === 'arkme-json' ? 'arkmejson' : formatText
+        if (!['json', 'html', 'markdown', 'arkmejson'].includes(format)) {
+          return { success: false, error: `不支持的格式：${formatText}` }
+        }
+        const from = parseCliDate(args.from, 'start')
+        const to = parseCliDate(args.to, 'end')
+        if (String(args.from || '').trim() && !from) return { success: false, error: `无法解析开始时间：${args.from}` }
+        if (String(args.to || '').trim() && !to) return { success: false, error: `无法解析结束时间：${args.to}` }
+        if (from > 0 && to > 0 && from > to) return { success: false, error: '开始时间晚于结束时间' }
+        const usernames = String(args.user || args.usernames || '')
+          .split(',')
+          .map((username) => username.trim())
+          .filter(Boolean)
+        const exportImages = asBoolean(args.images)
+        const exportVideos = asBoolean(args.videos)
+        const exportLivePhotos = asBoolean(args.livePhotos)
+        const result = await snsService.exportTimeline({
+          outputDir: output,
+          format: format as 'json' | 'html' | 'markdown' | 'arkmejson',
+          usernames: usernames.length > 0 ? usernames : undefined,
+          keyword: String(args.keyword || '').trim() || undefined,
+          exportImages,
+          exportVideos,
+          exportLivePhotos,
+          startTime: from > 0 ? from : undefined,
+          endTime: to > 0 ? to : undefined,
+        })
+        if (!result.success) return { success: false, error: result.error || '朋友圈导出失败' }
+        return {
+          success: true,
+          data: {
+            output: result.filePath || '',
+            postCount: Number(result.postCount || 0),
+            mediaCount: Number(result.mediaCount || 0),
+            format,
+            users: usernames,
+            keyword: String(args.keyword || '').trim() || null,
+            dateRange: from > 0 || to > 0 ? { from, to } : null,
+            media: { images: exportImages, videos: exportVideos, livePhotos: exportLivePhotos },
+            paused: Boolean(result.paused),
+            stopped: Boolean(result.stopped),
+          },
+          text: result.filePath || '没有可导出的朋友圈动态',
+        }
       },
     },
     {

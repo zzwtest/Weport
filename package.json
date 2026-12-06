@@ -19,6 +19,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
     "build:tui": "npm --prefix packages/weport-tui run build",
     "qa:tui": "npm run build:tui && node scripts/qa-tui.mjs",
+    "wechat-cli": "node scripts/wechat-cli.mjs",
     "test:unit": "node --test scripts/build-desktop.test.cjs scripts/verify-native-assets.test.cjs scripts/verify-packaged-native.test.cjs scripts/verify-mac-native.test.cjs scripts/verify-linux-native.test.cjs scripts/groundedness-rubric.test.mjs scripts/scan-export-harness.test.mjs && vitest run",
     "test:native-assets": "node --test scripts/verify-native-assets.test.cjs scripts/verify-packaged-native.test.cjs scripts/verify-mac-native.test.cjs scripts/verify-linux-native.test.cjs",
     "test:unit:watch": "vitest",

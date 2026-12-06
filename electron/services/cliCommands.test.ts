@@ -73,6 +73,71 @@ describe('CLI command surface', () => {
   })
 })
 
+describe('消息 JSON 导出命令', () => {
+  it('CLI 能按会话、时间范围和发送人导出 JSON', () => {
+    expect(declaredCommands(cliSource)).toContain('messages.export')
+    const block = cliSource.slice(cliSource.indexOf("name: 'messages.export'"))
+    for (const argument of ['session', 'output', 'from', 'to', 'sender']) {
+      expect(block, argument).toContain(`name: '${argument}'`)
+    }
+    expect(block).toContain("format: 'json'")
+    expect(block).toContain('dateRange:')
+    expect(block).toContain('senderUsername:')
+  })
+
+  it('messages.export 支持覆盖策略', () => {
+    const block = cliSource.slice(cliSource.indexOf("name: 'messages.export'"))
+    expect(block).toContain("name: 'strategy'")
+    expect(block).toContain("strategy !== 'incremental' && strategy !== 'overwrite' && strategy !== 'rename'")
+    expect(block).toContain('exportConflictStrategy: strategy')
+  })
+
+  it('messages.export 可选择媒体导出', () => {
+    const block = cliSource.slice(cliSource.indexOf("name: 'messages.export'"))
+    for (const argument of ['media', 'images', 'voices', 'videos', 'emojis', 'files', 'avatars']) {
+      expect(block, argument).toContain(`name: '${argument}'`)
+    }
+    expect(block).toContain('exportMedia: exportMedia ||')
+    expect(block).toContain('exportImages,')
+  })
+
+  it('导出命令复用 GUI 同一条导出服务链路', () => {
+    // 懒加载：只有真正执行导出才初始化导出栈。
+    expect(cliSource).toContain("await import('./export')")
+    expect(cliSource).toContain('exportService.exportSessions')
+    const block = cliSource.slice(cliSource.indexOf("name: 'messages.export'"))
+    expect(block).toContain('mutating: false')
+  })
+})
+
+describe('朋友圈命令面', () => {
+  it('可以列出作者并按用户读取朋友圈', () => {
+    const names = declaredCommands(cliSource)
+    expect(names).toContain('sns.authors')
+    expect(names).toContain('sns.timeline')
+    const authors = cliSource.slice(cliSource.indexOf("name: 'sns.authors'"))
+    expect(authors).toContain('snsService.getSnsUsernames')
+    expect(authors).toContain('enrichSessionsContactInfo')
+    const timeline = cliSource.slice(cliSource.indexOf("name: 'sns.timeline'"))
+    for (const argument of ['limit', 'offset', 'user', 'keyword', 'from', 'to']) {
+      expect(timeline, argument).toContain(`name: '${argument}'`)
+    }
+    expect(timeline).toContain('snsService.getTimeline(')
+  })
+
+  it('可以导出朋友圈及其媒体', () => {
+    expect(names).toContain('sns.export')
+    const block = cliSource.slice(cliSource.indexOf("name: 'sns.export'"))
+    for (const argument of ['output', 'user', 'keyword', 'from', 'to', 'format', 'images', 'videos', 'livePhotos']) {
+      expect(block, argument).toContain(`name: '${argument}'`)
+    }
+    expect(block).toContain('snsService.exportTimeline(')
+    expect(block).toContain('exportImages')
+    expect(block).toContain('exportVideos')
+    expect(block).toContain('exportLivePhotos')
+  })
+})
+
 describe('TUI engine discovery', () => {
   const tuiSource = readFileSync(join(root, 'packages/weport-tui/src/app.ts'), 'utf8')
 
